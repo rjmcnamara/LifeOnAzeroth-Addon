@@ -19,25 +19,22 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Life on Azeroth")]
 [assembly: AssemblyProduct("Life on Azeroth Companion")]
 [assembly: AssemblyCopyright("© 2026 Life on Azeroth")]
-[assembly: AssemblyVersion("1.0.12.0")]
-[assembly: AssemblyFileVersion("1.0.12.0")]
-[assembly: AssemblyInformationalVersion("1.0.12")]
+[assembly: AssemblyVersion("1.0.13.0")]
+[assembly: AssemblyFileVersion("1.0.13.0")]
+[assembly: AssemblyInformationalVersion("1.0.13")]
 
 namespace LifeOnAzeroth
 {
     static partial class Program
     {
-        public const string Version = "1.0.12";
-        public static int ShowMsg;
-
-        [DllImport("user32.dll")] static extern int RegisterWindowMessage(string msg);
-        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
-
+        public const string Version = "1.0.13";
         [STAThread]
         static void Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            ShowMsg = RegisterWindowMessage("LifeOnAzerothCompanion.Show");
+            bool tray = args.Contains("--tray");
+            // A second copy asks the running one to show its window through this event, then exits.
+            using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, "LifeOnAzerothCompanion.Show"))
             using (var mutex = new Mutex(false, "LifeOnAzerothCompanion"))
             {
                 bool own;
@@ -45,17 +42,24 @@ namespace LifeOnAzeroth
                 catch (AbandonedMutexException) { own = true; }
                 if (!own)
                 {
-                    if (!args.Contains("--tray")) PostMessage((IntPtr)0xffff, ShowMsg, IntPtr.Zero, IntPtr.Zero);
+                    if (!tray) show.Set();
                     return;
                 }
+                RegisteredWaitHandle wait = null;
                 try
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    Application.Run(new MainForm(args.Contains("--tray")));
+                    var form = new MainForm(tray);
+                    wait = ThreadPool.RegisterWaitForSingleObject(show, delegate
+                    {
+                        try { if (form.IsHandleCreated) form.BeginInvoke((Action)form.ShowWindow); } catch { }
+                    }, null, Timeout.Infinite, false);
+                    Application.Run(form);
                 }
                 finally
                 {
+                    if (wait != null) wait.Unregister(null);
                     try { mutex.ReleaseMutex(); } catch { }
                 }
             }
@@ -458,9 +462,9 @@ namespace LifeOnAzeroth
             startToggle = new Toggle("Start with Windows");
             startToggle.Location = new Point(P(24), P(354));
             startToggle.Size = new Size(startToggle.Fit(P(28)), P(28));
-            startToggle.On = AutoStart;
-            if (startToggle.On && !AutoStartHere) AutoStart = true;
-            startToggle.Changed += delegate { AutoStart = startToggle.On; };
+            // The Run entry is only written when the user flips this toggle, never on its own.
+            startToggle.On = AutoStartHere;
+            startToggle.Changed += delegate { SetAutoStart(startToggle.On); };
             Controls.Add(startToggle);
 
             trayToggle = new Toggle("Keep running in the tray when closed");
@@ -501,23 +505,12 @@ namespace LifeOnAzeroth
             Invalidate(new Rectangle(ClientSize.Width / 2, 0, ClientSize.Width / 2, P(48)));
         }
 
-        bool WowRunning()
+        // Only asks whether a process named Wow exists; it never opens the game's process.
+        static bool WowRunning()
         {
-            bool found = false;
-            foreach (var p in Process.GetProcessesByName("Wow"))
-            {
-                try
-                {
-                    if (!found)
-                    {
-                        string f = null;
-                        try { f = p.MainModule.FileName; } catch { }
-                        if (f == null || forever == null || f.StartsWith(forever + "\\", StringComparison.OrdinalIgnoreCase)) found = true;
-                    }
-                }
-                finally { p.Dispose(); }
-            }
-            return found;
+            var ps = Process.GetProcessesByName("Wow");
+            foreach (var p in ps) p.Dispose();
+            return ps.Length > 0;
         }
 
         void Tick()
@@ -633,13 +626,7 @@ namespace LifeOnAzeroth
             base.SetVisibleCore(value);
         }
 
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == Program.ShowMsg) ShowWindow();
-            base.WndProc(ref m);
-        }
-
-        void ShowWindow()
+        internal void ShowWindow()
         {
             startHidden = false;
             Show();
@@ -674,25 +661,17 @@ namespace LifeOnAzeroth
             }
         }
 
-        static bool AutoStart
+        static void SetAutoStart(bool on)
         {
-            get
+            try
             {
-                try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) return k != null && k.GetValue("LifeOnAzerothCompanion") != null; }
-                catch { return false; }
-            }
-            set
-            {
-                try
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
-                    using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                    {
-                        if (value) k.SetValue("LifeOnAzerothCompanion", "\"" + Application.ExecutablePath + "\" --tray");
-                        else k.DeleteValue("LifeOnAzerothCompanion", false);
-                    }
+                    if (on) k.SetValue("LifeOnAzerothCompanion", "\"" + Application.ExecutablePath + "\" --tray");
+                    else k.DeleteValue("LifeOnAzerothCompanion", false);
                 }
-                catch { }
             }
+            catch { }
         }
 
         string GameRegion
@@ -828,7 +807,7 @@ namespace LifeOnAzeroth
                 cfg.LastBuilt = res.Built;
                 cfg.LastLatest = res.Latest;
                 cfg.Save();
-                if (freshInstall && Process.GetProcessesByName("Wow").Length > 0) SetStatus("Addon installed", "Restart WoW to load it, then type /market.", Theme.Up);
+                if (freshInstall && WowRunning()) SetStatus("Addon installed", "Restart WoW to load it, then type /market.", Theme.Up);
                 else SetStatus("New prices ready", "Type /reload in game to load them.", Theme.Up);
                 freshInstall = false;
             }

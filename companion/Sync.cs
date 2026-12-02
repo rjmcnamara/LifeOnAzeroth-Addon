@@ -30,7 +30,12 @@ namespace LifeOnAzeroth
 
     public static class Sync
     {
+#if DEBUG
+        // Development builds (csc /define:DEBUG) can point at a local server; release builds can't.
         public static readonly string Home = Environment.GetEnvironmentVariable("LOA_API") ?? "https://forever-live.sanredz.workers.dev/v1";
+#else
+        public static readonly string Home = "https://forever-live.sanredz.workers.dev/v1";
+#endif
         public static string Api = Home;
 
         // The server may move the data address, but only to one of our own hosts:
@@ -55,6 +60,35 @@ namespace LifeOnAzeroth
         public static readonly string[] Regions = { "us", "eu", "kr", "tw" };
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+        class UntrustedAddressException : Exception
+        {
+            public UntrustedAddressException() : base("The price server pointed the app at an address it doesn't trust.") { }
+        }
+
+        // Redirects are followed by hand so they can't lead anywhere but our own hosts.
+        static HttpWebResponse Open(string url)
+        {
+            for (int hop = 0; ; hop++)
+            {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.AllowAutoRedirect = false;
+                req.UserAgent = "LifeOnAzerothCompanion/" + Program.Version;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 60000;
+                var res = (HttpWebResponse)req.GetResponse();
+                int code = (int)res.StatusCode;
+                if (code < 300 || code >= 400) return res;
+                string loc = res.Headers[HttpResponseHeader.Location];
+                res.Close();
+                if (string.IsNullOrEmpty(loc)) throw new WebException("The price server sent a redirect without an address.");
+                if (hop >= 3) throw new WebException("Too many redirects from the price server.");
+                Uri next;
+                if (!Uri.TryCreate(new Uri(url), loc, out next) || !IsOwnAddress(next.AbsoluteUri)) throw new UntrustedAddressException();
+                url = next.AbsoluteUri;
+            }
+        }
+
         static string Get(string path)
         {
             Exception last = null;
@@ -62,14 +96,13 @@ namespace LifeOnAzeroth
             {
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(Api + path);
-                    req.UserAgent = "LifeOnAzerothCompanion/" + Program.Version;
-                    req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                    req.Timeout = 30000;
-                    req.ReadWriteTimeout = 60000;
-                    using (var res = (HttpWebResponse)req.GetResponse())
+                    using (var res = Open(Api + path))
                     using (var sr = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
                         return sr.ReadToEnd();
+                }
+                catch (UntrustedAddressException)
+                {
+                    throw;
                 }
                 catch (Exception e)
                 {
