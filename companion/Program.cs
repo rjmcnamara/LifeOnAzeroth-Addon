@@ -755,7 +755,9 @@ namespace LifeOnAzeroth
             Invalidate();
         }
 
-        static readonly Random Jitter = new Random();
+        // Fixed schedule: every 35 minutes after a good check; after errors wait 10, then 20 minutes.
+        const int CheckMinutes = 35, RetryMinutes = 10, MaxRetryMinutes = 20;
+        int retryMinutes = RetryMinutes;
 
         void CheckNow(bool force)
         {
@@ -810,12 +812,15 @@ namespace LifeOnAzeroth
             lastCheck = DateTime.Now;
             if (ex != null)
             {
-                nextCheck = DateTime.Now.AddMinutes(10 + Jitter.Next(11));
+                int wait = retryMinutes;
+                retryMinutes = Math.Min(retryMinutes * 2, MaxRetryMinutes);
+                nextCheck = DateTime.Now.AddMinutes(wait);
                 bool net = ex is WebException;
-                SetStatus(net ? "Can't reach Life on Azeroth" : "Something went wrong", (net ? "Check your internet connection. " : ex.Message + " ") + "Trying again in a few minutes.", Theme.Down);
+                SetStatus(net ? "Can't reach Life on Azeroth" : "Something went wrong", (net ? "Check your internet connection. " : ex.Message + " ") + "Trying again in " + wait + " minutes.", Theme.Down);
                 return;
             }
-            nextCheck = DateTime.Now.AddMinutes(30 + Jitter.Next(11));
+            retryMinutes = RetryMinutes;
+            nextCheck = DateTime.Now.AddMinutes(CheckMinutes);
             nextAppCheck = DateTime.Now.AddHours(6);
             SetApp(res.App);
             if (res.Changed)

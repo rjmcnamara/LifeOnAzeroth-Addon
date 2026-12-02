@@ -61,7 +61,7 @@ The app isn't code signed, so Windows may say it's unrecognised the first time: 
 
 The addon only draws its own window and tooltip lines. It doesn't change the auction house or Blizzard's UI, and it never sends anything.
 
-The companion app only talks to lifeonazeroth.com and only writes to the Life on Azeroth folders in your AddOns folder.
+The companion app only talks to the Life on Azeroth price server (forever-live.sanredz.workers.dev, and only ever lifeonazeroth.com or sanredz.workers.dev addresses if the server moves). It only writes to the Life on Azeroth folders in your AddOns folder and a download cache in `%LOCALAPPDATA%\LifeOnAzeroth`, plus a "Start with Windows" entry in your user's Run key if you turn that on.
 
 Found a bug? [Open an issue](https://github.com/sanredz/LifeOnAzeroth-Addon/issues).
 

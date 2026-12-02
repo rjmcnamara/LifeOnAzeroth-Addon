@@ -26,14 +26,29 @@ namespace LifeOnAzeroth
     public class AppInfo
     {
         public string Version;
-        public string Url;
-        public string Sha;
     }
 
     public static class Sync
     {
         public static readonly string Home = Environment.GetEnvironmentVariable("LOA_API") ?? "https://forever-live.sanredz.workers.dev/v1";
         public static string Api = Home;
+
+        // The server may move the data address, but only to one of our own hosts:
+        // the home host itself, or lifeonazeroth.com / sanredz.workers.dev and their subdomains.
+        static readonly string[] OwnDomains = { "lifeonazeroth.com", "sanredz.workers.dev" };
+
+        static bool IsOwnAddress(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
+            string host = u.Host.ToLowerInvariant();
+            Uri home;
+            if (Uri.TryCreate(Home, UriKind.Absolute, out home) && host == home.Host.ToLowerInvariant()) return true;
+            foreach (string d in OwnDomains)
+                if (host == d || host.EndsWith("." + d, StringComparison.Ordinal)) return true;
+            return false;
+        }
         public const string AddonName = "LifeOnAzeroth_Market";
         public const string DataName = "LifeOnAzeroth_Data";
         static readonly string[] LegacyFiles = { "LifeOnAzeroth.toc", "Core.lua", "Chart.lua", "Item.lua", "UI.lua", "Data.lua" };
@@ -380,7 +395,7 @@ namespace LifeOnAzeroth
         {
             var a = Field(m, "app") as Dictionary<string, object>;
             if (a == null) return null;
-            var info = new AppInfo { Version = Convert.ToString(Field(a, "v"), Inv), Url = Convert.ToString(Field(a, "url"), Inv), Sha = Convert.ToString(Field(a, "sha256"), Inv) };
+            var info = new AppInfo { Version = Convert.ToString(Field(a, "v"), Inv) };
             Version tmp;
             return Version.TryParse(info.Version ?? "", out tmp) ? info : null;
         }
@@ -532,7 +547,7 @@ namespace LifeOnAzeroth
                 Api = Home;
                 var lat = Obj(Json(Get("/latest/" + region)));
                 var moved = Convert.ToString(Field(lat, "api"), Inv);
-                if (!string.IsNullOrEmpty(moved) && moved.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) Api = moved.TrimEnd('/');
+                if (!string.IsNullOrEmpty(moved) && IsOwnAddress(moved)) Api = moved.TrimEnd('/');
                 long lt = Lng(Field(lat, "t"));
                 catVer = Lng(Field(lat, "cat"));
                 var latApp = ParseApp(lat);
