@@ -26,19 +26,84 @@ namespace LifeOnAzeroth
     public class AppInfo
     {
         public string Version;
-        public string Url;
-        public string Sha;
     }
 
     public static class Sync
     {
+#if DEBUG
+        // Development builds (csc /define:DEBUG) can point at a local server; release builds can't.
         public static readonly string Home = Environment.GetEnvironmentVariable("LOA_API") ?? "https://forever-live.sanredz.workers.dev/v1";
+#else
+        public static readonly string Home = "https://forever-live.sanredz.workers.dev/v1";
+#endif
         public static string Api = Home;
+
+        // The server may move the data address, but only to one of our own hosts:
+        // the home host itself, or lifeonazeroth.com / sanredz.workers.dev and their subdomains.
+        static readonly string[] OwnDomains = { "lifeonazeroth.com", "sanredz.workers.dev" };
+
+        static bool IsOwnAddress(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
+            string host = u.Host.ToLowerInvariant();
+            Uri home;
+            if (Uri.TryCreate(Home, UriKind.Absolute, out home) && host == home.Host.ToLowerInvariant()) return true;
+            foreach (string d in OwnDomains)
+                if (host == d || host.EndsWith("." + d, StringComparison.Ordinal)) return true;
+            return false;
+        }
         public const string AddonName = "LifeOnAzeroth_Market";
         public const string DataName = "LifeOnAzeroth_Data";
         static readonly string[] LegacyFiles = { "LifeOnAzeroth.toc", "Core.lua", "Chart.lua", "Item.lua", "UI.lua", "Data.lua" };
         public static readonly string[] Regions = { "us", "eu", "kr", "tw" };
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+        class UntrustedAddressException : Exception
+        {
+            public UntrustedAddressException() : base("The price server pointed the app at an address it doesn't trust.") { }
+        }
+
+        // Redirects are followed by hand so they can't lead anywhere but our own hosts.
+        static HttpWebResponse Open(string url)
+        {
+            for (int hop = 0; ; hop++)
+            {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.AllowAutoRedirect = false;
+                req.UserAgent = "LifeOnAzerothCompanion/" + Program.Version;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 60000;
+                var res = (HttpWebResponse)req.GetResponse();
+                int code = (int)res.StatusCode;
+                if (code < 300 || code >= 400) return res;
+                string loc = res.Headers[HttpResponseHeader.Location];
+                res.Close();
+                if (string.IsNullOrEmpty(loc)) throw new WebException("The price server sent a redirect without an address.");
+                if (hop >= 3) throw new WebException("Too many redirects from the price server.");
+                Uri next;
+                if (!Uri.TryCreate(new Uri(url), loc, out next) || !IsOwnAddress(next.AbsoluteUri)) throw new UntrustedAddressException();
+                url = next.AbsoluteUri;
+            }
+        }
+
+        // The biggest response today (the price-history bundle) is about 42 MB.
+        const int MaxBodyChars = 256 << 20;
+
+        static string ReadCapped(StreamReader sr)
+        {
+            var sb = new StringBuilder();
+            var buf = new char[81920];
+            int n;
+            while ((n = sr.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (sb.Length + n > MaxBodyChars) throw new InvalidDataException("The price server sent more data than expected.");
+                sb.Append(buf, 0, n);
+            }
+            return sb.ToString();
+        }
 
         static string Get(string path)
         {
@@ -47,14 +112,17 @@ namespace LifeOnAzeroth
             {
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(Api + path);
-                    req.UserAgent = "LifeOnAzerothCompanion/" + Program.Version;
-                    req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                    req.Timeout = 30000;
-                    req.ReadWriteTimeout = 60000;
-                    using (var res = (HttpWebResponse)req.GetResponse())
+                    using (var res = Open(Api + path))
                     using (var sr = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
-                        return sr.ReadToEnd();
+                        return ReadCapped(sr);
+                }
+                catch (UntrustedAddressException)
+                {
+                    throw;
+                }
+                catch (InvalidDataException)
+                {
+                    throw;
                 }
                 catch (Exception e)
                 {
@@ -97,10 +165,13 @@ namespace LifeOnAzeroth
             return res.Count == count ? res.ToArray() : null;
         }
 
+        const int MaxJsonChars = 64 << 20;
+
         static object Json(string s)
         {
             var js = new JavaScriptSerializer();
-            js.MaxJsonLength = int.MaxValue;
+            // Generous: the largest document the server sends today is under 1 MB.
+            js.MaxJsonLength = MaxJsonChars;
             js.RecursionLimit = 256;
             return js.DeserializeObject(s);
         }
@@ -126,6 +197,18 @@ namespace LifeOnAzeroth
             }
             sb.Append('"');
             return sb.ToString();
+        }
+
+        // Text from the server that the addon may show. WoW treats "|" as the start of a UI escape
+        // (colours, textures, links); "||" shows a plain "|", so the server can't inject markup.
+        static string Plain(string s)
+        {
+            return (s ?? "").Replace("|", "||");
+        }
+
+        static string LuaText(string s)
+        {
+            return LuaStr(Plain(s));
         }
 
         static string B36(long v)
@@ -257,11 +340,11 @@ namespace LifeOnAzeroth
             {
                 var all = Arr(kv.Value);
                 var vals = keep.Select(i => i < all.Length && all[i] != null ? Dec(Num(all[i])) : "");
-                sb.Append("[").Append(LuaStr(kv.Key)).Append("] = ").Append(LuaStr(string.Join(",", vals))).Append(",\n");
+                sb.Append("[").Append(LuaText(kv.Key)).Append("] = ").Append(LuaStr(string.Join(",", vals))).Append(",\n");
             }
             sb.Append("},\ncounts = {\n");
             foreach (var kv in Obj(Field(state, "counts")))
-                sb.Append("[").Append(LuaStr(kv.Key)).Append("] = ").Append(Lng(kv.Value)).Append(",\n");
+                sb.Append("[").Append(LuaText(kv.Key)).Append("] = ").Append(Lng(kv.Value)).Append(",\n");
             sb.Append("},\n");
         }
 
@@ -380,7 +463,7 @@ namespace LifeOnAzeroth
         {
             var a = Field(m, "app") as Dictionary<string, object>;
             if (a == null) return null;
-            var info = new AppInfo { Version = Convert.ToString(Field(a, "v"), Inv), Url = Convert.ToString(Field(a, "url"), Inv), Sha = Convert.ToString(Field(a, "sha256"), Inv) };
+            var info = new AppInfo { Version = Convert.ToString(Field(a, "v"), Inv) };
             Version tmp;
             return Version.TryParse(info.Version ?? "", out tmp) ? info : null;
         }
@@ -532,7 +615,7 @@ namespace LifeOnAzeroth
                 Api = Home;
                 var lat = Obj(Json(Get("/latest/" + region)));
                 var moved = Convert.ToString(Field(lat, "api"), Inv);
-                if (!string.IsNullOrEmpty(moved) && moved.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) Api = moved.TrimEnd('/');
+                if (!string.IsNullOrEmpty(moved) && IsOwnAddress(moved)) Api = moved.TrimEnd('/');
                 long lt = Lng(Field(lat, "t"));
                 catVer = Lng(Field(lat, "cat"));
                 var latApp = ParseApp(lat);
@@ -665,9 +748,9 @@ namespace LifeOnAzeroth
             foreach (var o in Arr(Field(own, "defs")))
             {
                 var d = Obj(o);
-                sb.Append("{").Append(LuaStr(Convert.ToString(Field(d, "k")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "n"))))
-                  .Append(",").Append(LuaStr(Convert.ToString(Field(d, "g")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "ic"))))
-                  .Append(",").Append(LuaStr(Convert.ToString(Field(d, "d")) ?? "")).Append("},\n");
+                sb.Append("{").Append(LuaText(Convert.ToString(Field(d, "k")))).Append(",").Append(LuaText(Convert.ToString(Field(d, "n"))))
+                  .Append(",").Append(LuaText(Convert.ToString(Field(d, "g")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "ic")) ?? ""))
+                  .Append(",").Append(LuaText(Convert.ToString(Field(d, "d")))).Append("},\n");
             }
             sb.Append("},\n");
             WriteState(sb, state);
@@ -679,7 +762,7 @@ namespace LifeOnAzeroth
             {
                 var c = Arr(kv.Value);
                 if (c.Length < 8) continue;
-                string name = Convert.ToString(c[0]).Replace("\t", " ").Replace("\n", " ");
+                string name = Plain(Convert.ToString(c[0])).Replace("\t", " ").Replace("\n", " ");
                 catLines.Append(kv.Key).Append('\t').Append(name);
                 for (int i = 1; i < 8; i++) catLines.Append('\t').Append(Lng(c[i]));
                 catLines.Append('\n');
