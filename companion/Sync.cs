@@ -199,6 +199,18 @@ namespace LifeOnAzeroth
             return sb.ToString();
         }
 
+        // Text from the server that the addon may show. WoW treats "|" as the start of a UI escape
+        // (colours, textures, links); "||" shows a plain "|", so the server can't inject markup.
+        static string Plain(string s)
+        {
+            return (s ?? "").Replace("|", "||");
+        }
+
+        static string LuaText(string s)
+        {
+            return LuaStr(Plain(s));
+        }
+
         static string B36(long v)
         {
             if (v <= 0) return "";
@@ -328,11 +340,11 @@ namespace LifeOnAzeroth
             {
                 var all = Arr(kv.Value);
                 var vals = keep.Select(i => i < all.Length && all[i] != null ? Dec(Num(all[i])) : "");
-                sb.Append("[").Append(LuaStr(kv.Key)).Append("] = ").Append(LuaStr(string.Join(",", vals))).Append(",\n");
+                sb.Append("[").Append(LuaText(kv.Key)).Append("] = ").Append(LuaStr(string.Join(",", vals))).Append(",\n");
             }
             sb.Append("},\ncounts = {\n");
             foreach (var kv in Obj(Field(state, "counts")))
-                sb.Append("[").Append(LuaStr(kv.Key)).Append("] = ").Append(Lng(kv.Value)).Append(",\n");
+                sb.Append("[").Append(LuaText(kv.Key)).Append("] = ").Append(Lng(kv.Value)).Append(",\n");
             sb.Append("},\n");
         }
 
@@ -736,9 +748,9 @@ namespace LifeOnAzeroth
             foreach (var o in Arr(Field(own, "defs")))
             {
                 var d = Obj(o);
-                sb.Append("{").Append(LuaStr(Convert.ToString(Field(d, "k")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "n"))))
-                  .Append(",").Append(LuaStr(Convert.ToString(Field(d, "g")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "ic"))))
-                  .Append(",").Append(LuaStr(Convert.ToString(Field(d, "d")) ?? "")).Append("},\n");
+                sb.Append("{").Append(LuaText(Convert.ToString(Field(d, "k")))).Append(",").Append(LuaText(Convert.ToString(Field(d, "n"))))
+                  .Append(",").Append(LuaText(Convert.ToString(Field(d, "g")))).Append(",").Append(LuaStr(Convert.ToString(Field(d, "ic")) ?? ""))
+                  .Append(",").Append(LuaText(Convert.ToString(Field(d, "d")))).Append("},\n");
             }
             sb.Append("},\n");
             WriteState(sb, state);
@@ -750,7 +762,7 @@ namespace LifeOnAzeroth
             {
                 var c = Arr(kv.Value);
                 if (c.Length < 8) continue;
-                string name = Convert.ToString(c[0]).Replace("\t", " ").Replace("\n", " ");
+                string name = Plain(Convert.ToString(c[0])).Replace("\t", " ").Replace("\n", " ");
                 catLines.Append(kv.Key).Append('\t').Append(name);
                 for (int i = 1; i < 8; i++) catLines.Append('\t').Append(Lng(c[i]));
                 catLines.Append('\n');
