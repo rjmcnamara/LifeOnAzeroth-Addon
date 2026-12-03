@@ -46,6 +46,12 @@ It can start with Windows and keeps running in the tray. When there's a new vers
 
 The app isn't code signed, so Windows may say it's unrecognised the first time: click **More info**, then **Run anyway**. Some antivirus programs have flagged older versions by mistake. If that happens to you, get the latest version here.
 
+To check that a download was built by this repository's GitHub Actions workflow from its public source, and not altered since, use the [GitHub CLI](https://cli.github.com/):
+
+```
+gh attestation verify LifeOnAzerothCompanion.exe --repo sanredz/LifeOnAzeroth-Addon
+```
+
 ![The companion app](media/companion-2.png)
 
 ## Commands

@@ -381,7 +381,8 @@ namespace LifeOnAzeroth
 
     class MainForm : Form
     {
-        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+        // Load dwmapi.dll only from System32, never from the exe's folder or the working directory.
+        [DllImport("dwmapi.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
 
         static readonly Dictionary<string, string> RegionName = new Dictionary<string, string> { { "us", "Americas" }, { "eu", "Europe" }, { "kr", "Korea" }, { "tw", "Taiwan" } };
 

@@ -89,6 +89,22 @@ namespace LifeOnAzeroth
             }
         }
 
+        // The biggest response today (the price-history bundle) is about 42 MB.
+        const int MaxBodyChars = 256 << 20;
+
+        static string ReadCapped(StreamReader sr)
+        {
+            var sb = new StringBuilder();
+            var buf = new char[81920];
+            int n;
+            while ((n = sr.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (sb.Length + n > MaxBodyChars) throw new InvalidDataException("The price server sent more data than expected.");
+                sb.Append(buf, 0, n);
+            }
+            return sb.ToString();
+        }
+
         static string Get(string path)
         {
             Exception last = null;
@@ -98,9 +114,13 @@ namespace LifeOnAzeroth
                 {
                     using (var res = Open(Api + path))
                     using (var sr = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
-                        return sr.ReadToEnd();
+                        return ReadCapped(sr);
                 }
                 catch (UntrustedAddressException)
+                {
+                    throw;
+                }
+                catch (InvalidDataException)
                 {
                     throw;
                 }
@@ -145,10 +165,13 @@ namespace LifeOnAzeroth
             return res.Count == count ? res.ToArray() : null;
         }
 
+        const int MaxJsonChars = 64 << 20;
+
         static object Json(string s)
         {
             var js = new JavaScriptSerializer();
-            js.MaxJsonLength = int.MaxValue;
+            // Generous: the largest document the server sends today is under 1 MB.
+            js.MaxJsonLength = MaxJsonChars;
             js.RecursionLimit = 256;
             return js.DeserializeObject(s);
         }

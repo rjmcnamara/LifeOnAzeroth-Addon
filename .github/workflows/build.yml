@@ -7,19 +7,31 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: write
+# Each job asks for only what it needs.
+permissions: {}
 
+# Actions are pinned to full commit SHAs (version in the comment) so a moved tag can't change what runs.
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write           # sign the provenance attestation (Sigstore)
+      attestations: write       # store it on the repository
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - run: python build.py
-      - uses: actions/upload-artifact@v4
+      - name: Record where the release files came from
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: LifeOnAzeroth
           path: dist/*
@@ -28,25 +40,40 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write           # create the release
+      attestations: read        # check the previous companion's attestation
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: LifeOnAzeroth
           path: dist
-      - name: Keep the published companion when its code is unchanged
+      # The exe embeds the addon, so it's only reused when neither the companion, the addon nor the
+      # build script changed. The old exe must carry a valid attestation from this workflow at the
+      # previous tag; otherwise the freshly built one is released.
+      - name: Keep the published companion when nothing it contains has changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           prev=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          if [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_REF_NAME" -- companion; then
-            if curl -fsSL -o "$RUNNER_TEMP/app.exe" "https://github.com/$GITHUB_REPOSITORY/releases/download/$prev/LifeOnAzerothCompanion.exe"; then
-              mv "$RUNNER_TEMP/app.exe" dist/LifeOnAzerothCompanion.exe
+          if [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_REF_NAME" -- companion LifeOnAzeroth_Market build.py; then
+            old="$RUNNER_TEMP/old"
+            mkdir -p "$old"
+            if gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern LifeOnAzerothCompanion.exe --dir "$old" \
+              && gh attestation verify "$old/LifeOnAzerothCompanion.exe" --repo "$GITHUB_REPOSITORY" \
+                   --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" --source-ref "refs/tags/$prev"; then
+              mv "$old/LifeOnAzerothCompanion.exe" dist/LifeOnAzerothCompanion.exe
               echo "Reusing the companion from $prev"
+            else
+              echo "::warning::Could not verify the companion from $prev; releasing the new build."
             fi
           fi
           sha256sum dist/*
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/*
 
@@ -54,10 +81,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       CF_API_KEY: ${{ secrets.CF_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: toc
         run: echo "version=$(grep -m1 '^## Version:' LifeOnAzeroth_Market/LifeOnAzeroth_Market.toc | awk '{print $3}' | tr -d '\r')" >> "$GITHUB_OUTPUT"
       - name: Prepare the addon folder for packaging
@@ -78,7 +109,7 @@ jobs:
           git add -A
           git commit -q -m "$GITHUB_REF_NAME"
           git tag "$GITHUB_REF_NAME"
-      - uses: BigWigsMods/packager@v2
+      - uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
         if: format('v{0}', steps.toc.outputs.version) == github.ref_name
         with:
           args: -t ${{ runner.temp }}/pkg
